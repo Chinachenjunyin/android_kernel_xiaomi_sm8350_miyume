@@ -59,13 +59,25 @@ jobs:
                "#if IS_ENABLED(CONFIG_CRYPTO_LZ4HC)\n\t\"lz4hc\",\n#endif\n#if IS_ENABLED(CONFIG_CRYPTO_LZ4KD)\n\t\"lz4kd\",\n#endif\n")
           print("LZ4KD patch applied")
           PY
+      - name: Apply vendor module compat patch
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          p = pathlib.Path("kernel/module.c")
+          t = p.read_text()
+          old = 'bad_version:\n\tpr_warn("%s: disagrees about version of symbol %s\\n",\n\t       info->name, symname);\n\treturn 0;'
+          new = 'bad_version:\n\tpr_warn("%s: disagrees about version of symbol %s (ignored for vendor module compat)\\n",\n\t       info->name, symname);\n\treturn 1;'
+          assert old in t, "check_version anchor not found"
+          p.write_text(t.replace(old, new, 1))
+          print("module compat patch applied")
+          PY
       - name: Build haydn kernel with BTF LZ4KD UPROBES
         run: |
           export PATH=/usr/lib/llvm-18/bin:$PATH
           export KBUILD_BUILD_USER=Chinachenjunyin
           export KBUILD_BUILD_HOST=github-actions
           make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 haydn_defconfig
-          scripts/config --file out/.config -e DEBUG_INFO -e DEBUG_INFO_BTF -d DEBUG_INFO_REDUCED -d DEBUG_INFO_SPLIT -e UPROBES -e UPROBE_EVENTS -e KPROBE_EVENTS -e BPF_EVENTS -e CRYPTO_LZ4KD --disable ZRAM_DEF_COMP_LZ4 -e ZRAM_DEF_COMP_LZ4KD
+          scripts/config --file out/.config -e DEBUG_INFO -e DEBUG_INFO_BTF -d DEBUG_INFO_REDUCED -d DEBUG_INFO_SPLIT -e UPROBES -e UPROBE_EVENTS -e KPROBE_EVENTS -e BPF_EVENTS -e CRYPTO_LZ4KD -e MODULE_FORCE_LOAD -e MODULE_ALLOW_MISSING_NAMESPACE_IMPORTS --disable ZRAM_DEF_COMP_LZ4 -e ZRAM_DEF_COMP_LZ4KD
           make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 olddefconfig
           grep -E "CONFIG_KSU=|CONFIG_KPM=|CONFIG_DEBUG_INFO_BTF=|CONFIG_UPROBES=|CONFIG_UPROBE_EVENTS=|CONFIG_BPF_EVENTS=|CONFIG_CRYPTO_LZ4KD=|CONFIG_ZRAM_DEF_COMP=|CONFIG_CGROUP_FREEZER=" out/.config
           for cfg in CONFIG_DEBUG_INFO_BTF CONFIG_UPROBES CONFIG_UPROBE_EVENTS CONFIG_CRYPTO_LZ4KD; do grep -q "^$cfg=y" out/.config || { echo "MISSING $cfg"; exit 1; }; done
@@ -84,6 +96,6 @@ jobs:
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: haydn-btf-lz4kd-uprobes
+          name: haydn-btf-lz4kd-uprobes-modcompat
           path: dist/
           retention-days: 14
