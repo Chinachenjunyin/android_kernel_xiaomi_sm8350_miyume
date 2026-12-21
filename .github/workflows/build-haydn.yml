@@ -93,7 +93,7 @@ jobs:
           t = p.read_text()
           old = ".BTF : AT(ADDR(.BTF) - LOAD_OFFSET) {"
           assert old in t
-          p.write_text(t.replace(old, ".BTF : ALIGN(8) AT(ADDR(.BTF) - LOAD_OFFSET) {", 1))
+          p.write_text(t.replace(old, ".BTF : AT(ADDR(.BTF) - LOAD_OFFSET) ALIGN(8) {", 1))
           print("vmlinux.lds.h BTF ALIGN(8) added")
           PY
       - name: Build haydn kernel with BTF LZ4KD UPROBES
