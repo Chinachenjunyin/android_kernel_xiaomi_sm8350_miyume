@@ -1,0 +1,49 @@
+name: Build haydn kernel
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - ".github/workflows/build-haydn.yml"
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          df -h /
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-18 lld-18 llvm-18 dwarves bc bison flex libssl-dev libelf-dev python3 cpio kmod zip curl git
+          clang-18 --version
+          pahole --version
+      - name: Checkout kernel source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          submodules: recursive
+      - name: Build haydn kernel
+        run: |
+          export PATH=/usr/lib/llvm-18/bin:$PATH
+          export KBUILD_BUILD_USER=Chinachenjunyin
+          export KBUILD_BUILD_HOST=github-actions
+          make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 haydn_defconfig
+          grep -E "CONFIG_KSU=|CONFIG_KPM=|CONFIG_DEBUG_INFO|CONFIG_UPROBES|CONFIG_CGROUP_FREEZER" out/.config || true
+          make -j$(nproc) O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 Image modules dtbs
+      - name: Collect artifacts
+        run: |
+          mkdir -p dist
+          cp out/arch/arm64/boot/Image dist/
+          cp out/.config dist/haydn.config
+          find out/arch/arm64/boot/dts -name "*.dtb" -o -name "*.dtbo" | head -50 | xargs -I{} cp {} dist/ || true
+          grep -r "UTS_RELEASE" out/include/generated/utsrelease.h || true
+          ls -lh dist/
+          cd dist && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: haydn-stock-stable7
+          path: dist/
+          retention-days: 14
