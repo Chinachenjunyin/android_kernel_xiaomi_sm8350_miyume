@@ -14,7 +14,7 @@ on:
           - C-image-modcompat
   push:
     paths:
-      - ".github/workflows/build-haydn.yml"
+      - ".github/workflows/build_haydn.yml"
 
 permissions:
   contents: read
