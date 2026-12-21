@@ -1,0 +1,243 @@
+name: Build haydn kernel (Stable7 clean)
+
+on:
+  workflow_dispatch:
+    inputs:
+      package_variant:
+        description: "A=Image only, B=Image+dtbo, C=Image+vendor module CRC compat"
+        required: true
+        default: C-image-modcompat
+        type: choice
+        options:
+          - A-image-only
+          - B-image-dtbo
+          - C-image-modcompat
+  push:
+    paths:
+      - ".github/workflows/build-haydn.yml"
+
+permissions:
+  contents: read
+
+env:
+  # MiYume0721 Stable7 tag, pinned to the exact commit.
+  KERNEL_REF: 10f9b6c833a1a3da4902b6872b0549767acd9368
+  # osm0sis AnyKernel3, pinned for reproducible packaging.
+  AK3_REF: 41f04bdb4ee30a44e429c2c1131d5e8bb32b15f1
+  PACKAGE_VARIANT: ${{ inputs.package_variant || 'C-image-modcompat' }}
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/boost \
+            /usr/local/lib/node_modules /opt/az
+          df -h /
+
+      - name: Install build dependencies (Clang 18)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-18 lld-18 llvm-18 bc bison flex \
+            libssl-dev libelf-dev python3 cpio kmod zip unzip curl git
+          export PATH=/usr/lib/llvm-18/bin:$PATH
+          clang --version
+          ld.lld --version
+
+      - name: Checkout Stable7 kernel source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.KERNEL_REF }}
+          fetch-depth: 1
+          submodules: recursive
+
+      - name: Preflight source and variant checks
+        run: |
+          set -euo pipefail
+          echo "variant=$PACKAGE_VARIANT"
+          echo "HEAD=$(git rev-parse HEAD)"
+          test "$(git rev-parse HEAD)" = "$KERNEL_REF"
+          grep -E '^CONFIG_(MACH_XIAOMI_HAYDN|TOUCHSCREEN_FOCALTECH|TOUCHSCREEN_XIAOMI_TOUCHFEATURE|BPF_SYSCALL|MODVERSIONS|KSU|KSU_SUSFS|NOMOUNT)=y' \
+            arch/arm64/configs/haydn_defconfig
+          test -f drivers/input/touchscreen/focaltech_spi/focaltech_core.c
+          test -f drivers/input/touchscreen/xiaomi/xiaomi_touch.c
+          if [ "$PACKAGE_VARIANT" = "B-image-dtbo" ]; then
+            if ! find arch/arm64/boot/dts -iname '*haydn*.dts*' -print -quit | grep -q .; then
+              echo "::error::Stable7 has no haydn vendor DTS/dtbo source; refusing to package a generic or venus/star DTB as dtbo.img"
+              exit 1
+            fi
+          fi
+
+      - name: Apply vendor module CRC compat patch (variant C only)
+        if: env.PACKAGE_VARIANT == 'C-image-modcompat'
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          p = pathlib.Path("kernel/module.c")
+          t = p.read_text()
+          old = (
+              'bad_version:\n'
+              '\tpr_warn("%s: disagrees about version of symbol %s\\n",\n'
+              '\t       info->name, symname);\n'
+              '\treturn 0;'
+          )
+          new = (
+              'bad_version:\n'
+              '\tpr_warn("%s: disagrees about version of symbol %s (ignored for PixelOS vendor modules)\\n",\n'
+              '\t       info->name, symname);\n'
+              '\treturn 1;'
+          )
+          assert t.count(old) == 1, "check_version anchor count is not 1"
+          p.write_text(t.replace(old, new, 1))
+          print("vendor module CRC compat patch applied")
+          PY
+          git diff -- kernel/module.c
+
+      - name: Configure haydn and verify required options
+        run: |
+          set -euo pipefail
+          export PATH=/usr/lib/llvm-18/bin:$PATH
+          export KBUILD_BUILD_USER=Chinachenjunyin
+          export KBUILD_BUILD_HOST=github-actions
+          make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 haydn_defconfig
+          scripts/config --file out/.config \
+            -e BPF -e BPF_SYSCALL -e BPF_EVENTS -e TRACEPOINTS \
+            -e PERF_EVENTS -e FTRACE -e KPROBE_EVENTS \
+            -e TOUCHSCREEN_FOCALTECH -e TOUCHSCREEN_XIAOMI_TOUCHFEATURE
+          make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 olddefconfig
+          for cfg in \
+            CONFIG_BPF CONFIG_BPF_SYSCALL CONFIG_BPF_EVENTS \
+            CONFIG_TRACEPOINTS CONFIG_PERF_EVENTS CONFIG_FTRACE \
+            CONFIG_KPROBE_EVENTS CONFIG_TOUCHSCREEN_FOCALTECH \
+            CONFIG_TOUCHSCREEN_XIAOMI_TOUCHFEATURE CONFIG_MODVERSIONS \
+            CONFIG_KSU CONFIG_KSU_SUSFS CONFIG_NOMOUNT; do
+            grep -q "^${cfg}=y$" out/.config || {
+              echo "::error::missing ${cfg}=y after olddefconfig"
+              grep -E "^# ${cfg} is not set|^${cfg}=" out/.config || true
+              exit 1
+            }
+          done
+          grep -E '^CONFIG_(BPF|BPF_SYSCALL|BPF_EVENTS|TRACEPOINTS|PERF_EVENTS|FTRACE|KPROBE_EVENTS|TOUCHSCREEN_FOCALTECH|TOUCHSCREEN_XIAOMI_TOUCHFEATURE|MODVERSIONS|KSU|KSU_SUSFS|NOMOUNT|DEBUG_INFO_BTF)=' \
+            out/.config || true
+
+      - name: Build Image and modules
+        run: |
+          set -euo pipefail
+          export PATH=/usr/lib/llvm-18/bin:$PATH
+          export KBUILD_BUILD_USER=Chinachenjunyin
+          export KBUILD_BUILD_HOST=github-actions
+          make -j"$(nproc)" O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 headers
+          if [ "$PACKAGE_VARIANT" = "B-image-dtbo" ]; then
+            make -j"$(nproc)" O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 modules Image dtbs
+          else
+            make -j"$(nproc)" O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 modules Image
+          fi
+          test -s out/arch/arm64/boot/Image
+          ls -lh out/arch/arm64/boot/Image
+
+      - name: Package AnyKernel3 zip
+        run: |
+          set -euo pipefail
+          rm -rf ak3 dist
+          git clone https://github.com/osm0sis/AnyKernel3.git ak3
+          git -C ak3 checkout --detach "$AK3_REF"
+          rm -rf ak3/.git ak3/.github ak3/modules ak3/patch ak3/ramdisk
+          cp out/arch/arm64/boot/Image ak3/Image
+          if [ "$PACKAGE_VARIANT" = "B-image-dtbo" ]; then
+            mapfile -t dtbos < <(find out/arch/arm64/boot/dts -iname '*haydn*.dtbo' -type f | sort)
+            if [ "${#dtbos[@]}" -ne 1 ]; then
+              echo "::error::expected exactly one haydn .dtbo, found ${#dtbos[@]}; refusing to guess dtbo.img layout"
+              printf '%s\n' "${dtbos[@]}"
+              exit 1
+            fi
+            cp "${dtbos[0]}" ak3/dtbo.img
+          fi
+          cat > ak3/anykernel.sh <<EOF
+          ### AnyKernel3 Ramdisk Mod Script
+          ## osm0sis @ xda-developers
+
+          properties() { '
+          kernel.string=HoshinoNeko Stable7 haydn ${PACKAGE_VARIANT}
+          do.devicecheck=1
+          do.modules=0
+          do.systemless=0
+          do.cleanup=1
+          do.cleanuponabort=0
+          device.name1=haydn
+          device.name2=haydnin
+          device.name3=
+          device.name4=
+          device.name5=
+          supported.versions=
+          supported.patchlevels=
+          supported.vendorpatchlevels=
+          '; }
+
+          BLOCK=boot
+          IS_SLOT_DEVICE=auto
+          RAMDISK_COMPRESSION=auto
+          PATCH_VBMETA_FLAG=auto
+          NO_MAGISK_CHECK=1
+
+          . tools/ak3-core.sh
+          AKHOME="\${AKHOME:-\$(pwd)}"
+
+          if [ ! -f "\$AKHOME/Image" ]; then
+            abort "No kernel Image found in this zip. Aborting."
+          fi
+
+          dump_boot
+          write_boot
+          EOF
+          grep -q '^device.name1=haydn$' ak3/anykernel.sh
+          grep -q '^device.name2=haydnin$' ak3/anykernel.sh
+          if grep -Eq '^device.name[0-9]+=(venus|star|mars)$' ak3/anykernel.sh; then
+            echo "::error::wrong device leaked into anykernel.sh"
+            exit 1
+          fi
+          if [ "$PACKAGE_VARIANT" != "B-image-dtbo" ]; then
+            test ! -e ak3/dtbo.img
+            test ! -e ak3/vendor_boot.img
+          fi
+          mkdir -p dist
+          zip_name="HoshinoNeko-haydn-Stable7-${PACKAGE_VARIANT}-AK3.zip"
+          (cd ak3 && zip -r9 "../dist/${zip_name}" . -x '*.git*')
+          unzip -l "dist/${zip_name}"
+          if [ "$PACKAGE_VARIANT" != "B-image-dtbo" ] && unzip -l "dist/${zip_name}" | grep -Eq ' (dtbo|vendor_boot)\.img$'; then
+            echo "::error::A/C package must not contain dtbo.img or vendor_boot.img"
+            exit 1
+          fi
+
+      - name: Collect artifacts and checksums
+        run: |
+          set -euo pipefail
+          export PATH=/usr/lib/llvm-18/bin:$PATH
+          cp out/arch/arm64/boot/Image dist/Image
+          cp out/.config dist/haydn.config
+          grep -E '^CONFIG_(BPF|BPF_SYSCALL|BPF_EVENTS|TRACEPOINTS|PERF_EVENTS|FTRACE|KPROBE_EVENTS|TOUCHSCREEN_FOCALTECH|TOUCHSCREEN_XIAOMI_TOUCHFEATURE|MODVERSIONS|KSU|KSU_SUSFS|NOMOUNT)=' \
+            out/.config > dist/config-check.txt
+          git diff > dist/source.patch
+          {
+            echo "variant=$PACKAGE_VARIANT"
+            echo "kernel_ref=$KERNEL_REF"
+            echo "ak3_ref=$AK3_REF"
+            clang --version | head -1
+            ld.lld --version | head -1
+            grep UTS_RELEASE out/include/generated/utsrelease.h || true
+          } > dist/build-info.txt
+          (cd dist && sha256sum ./* > SHA256SUMS.txt)
+          cat dist/build-info.txt
+          cat dist/config-check.txt
+          cat dist/SHA256SUMS.txt
+          ls -lh dist/
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: haydn-stable7-${{ env.PACKAGE_VARIANT }}
+          path: dist/
+          retention-days: 14
+          if-no-files-found: error
