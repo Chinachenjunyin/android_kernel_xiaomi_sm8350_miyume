@@ -71,6 +71,31 @@ jobs:
           p.write_text(t.replace(old, new, 1))
           print("module compat patch applied")
           PY
+      - name: Apply BTF alignment fix
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          q = chr(34)
+          bs = chr(92)
+          p = pathlib.Path("include/linux/btf_ids.h")
+          t = p.read_text()
+          old = q + ".pushsection " + q + " BTF_IDS_SECTION " + q + "," + bs + q + "a" + bs + q + ";" + "       " + bs + "n" + q + " " + bs + chr(10)
+          n = t.count(old)
+          assert n >= 4, "btf_ids pushsection count %d" % n
+          new = old + q + ".balign 4;" + "                                    " + bs + "n" + q + " " + bs + chr(10)
+          t = t.replace(old, new)
+          old6 = old.replace(";       ", ";      ")
+          n6 = t.count(old6)
+          t = t.replace(old6, old6 + q + ".balign 4;" + "                                    " + bs + "n" + q + " " + bs + chr(10))
+          p.write_text(t)
+          print("btf_ids.h balign added to", n + n6, "macros")
+          p = pathlib.Path("include/asm-generic/vmlinux.lds.h")
+          t = p.read_text()
+          old = ".BTF : AT(ADDR(.BTF) - LOAD_OFFSET) {"
+          assert old in t
+          p.write_text(t.replace(old, ".BTF : ALIGN(8) AT(ADDR(.BTF) - LOAD_OFFSET) {", 1))
+          print("vmlinux.lds.h BTF ALIGN(8) added")
+          PY
       - name: Build haydn kernel with BTF LZ4KD UPROBES
         run: |
           export PATH=/usr/lib/llvm-18/bin:$PATH
