@@ -120,7 +120,8 @@ jobs:
             -e PERF_EVENTS -e FTRACE -e KPROBES -e KPROBE_EVENTS
           if [ "$PACKAGE_VARIANT" = "D-modules-replace" ]; then
             scripts/config --file out/.config \
-              -m TOUCHSCREEN_FOCALTECH -m TOUCHSCREEN_XIAOMI_TOUCHFEATURE
+              -m TOUCHSCREEN_FOCALTECH -m TOUCHSCREEN_XIAOMI_TOUCHFEATURE \
+          -m MI_THERMAL_INTERFACE -m QTI_BATTERY_CHARGER
           else
             scripts/config --file out/.config \
               -e TOUCHSCREEN_FOCALTECH -e TOUCHSCREEN_XIAOMI_TOUCHFEATURE
@@ -140,6 +141,8 @@ jobs:
           if [ "$PACKAGE_VARIANT" = "D-modules-replace" ]; then
             grep -q '^CONFIG_TOUCHSCREEN_FOCALTECH=m$' out/.config
             grep -q '^CONFIG_TOUCHSCREEN_XIAOMI_TOUCHFEATURE=m$' out/.config
+          grep -q '^CONFIG_MI_THERMAL_INTERFACE=m$' out/.config
+          grep -q '^CONFIG_QTI_BATTERY_CHARGER=m$' out/.config
           else
             grep -q '^CONFIG_TOUCHSCREEN_FOCALTECH=y$' out/.config
             grep -q '^CONFIG_TOUCHSCREEN_XIAOMI_TOUCHFEATURE=y$' out/.config
@@ -168,7 +171,7 @@ jobs:
           set -euo pipefail
           export PATH=/usr/lib/llvm-18/bin:$PATH
           mkdir -p d-modules
-          for ko in focaltech_touch xiaomi_touch msm_drm; do
+          for ko in focaltech_touch xiaomi_touch msm_drm qti_battery_charger mi_thermal_interface; do
             f=$(find out -name "${ko}.ko" -type f | head -1)
             test -n "$f" || { echo "::error::${ko}.ko not built"; find out -name '*.ko' | head -50; exit 1; }
             cp "$f" "d-modules/${ko}.ko"
@@ -249,7 +252,7 @@ jobs:
               abort "Cannot mount /vendor rw; boot NOT changed. Flash in recovery with vendor mounted, or use the standalone .ko files."
             fi
             mkdir -p /vendor/lib/modules/backup-before-D
-            for ko in msm_drm xiaomi_touch focaltech_touch; do
+            for ko in msm_drm xiaomi_touch focaltech_touch qti_battery_charger mi_thermal_interface; do
               if [ -f "/vendor/lib/modules/\$ko.ko" ] && [ ! -f "/vendor/lib/modules/backup-before-D/\$ko.ko" ]; then
                 cp "/vendor/lib/modules/\$ko.ko" "/vendor/lib/modules/backup-before-D/\$ko.ko"
               fi
@@ -290,7 +293,7 @@ jobs:
           cp out/.config dist/haydn.config
           if [ "$PACKAGE_VARIANT" = "D-modules-replace" ]; then
             cp d-modules/*.ko dist/
-            for ko in msm_drm xiaomi_touch focaltech_touch; do
+            for ko in msm_drm xiaomi_touch focaltech_touch qti_battery_charger mi_thermal_interface; do
               echo "== $ko ==" >> dist/modinfo.txt
               modinfo "dist/$ko.ko" >> dist/modinfo.txt 2>&1 || true
             done
